@@ -60,6 +60,7 @@ class Settings:
     track_tick_seconds: float
     auth_token_ttl_seconds: int
     scrobble_worker_seconds: float
+    thread_cleanup_check_seconds: float
     debug_music_messages: bool
     sync_guild_id: int | None
 
@@ -73,12 +74,15 @@ class Settings:
         tick_seconds = float(os.getenv("TRACK_TICK_SECONDS", "2.0"))
         worker_seconds = float(os.getenv("SCROBBLE_WORKER_SECONDS", "5.0"))
         auth_ttl = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", "3600"))
+        cleanup_check_seconds = float(os.getenv("THREAD_CLEANUP_CHECK_SECONDS", "300"))
         if tick_seconds <= 0:
             raise ValueError("TRACK_TICK_SECONDS must be greater than zero")
         if worker_seconds <= 0:
             raise ValueError("SCROBBLE_WORKER_SECONDS must be greater than zero")
         if auth_ttl <= 0:
             raise ValueError("AUTH_TOKEN_TTL_SECONDS must be greater than zero")
+        if cleanup_check_seconds <= 0:
+            raise ValueError("THREAD_CLEANUP_CHECK_SECONDS must be greater than zero")
 
         database_path = Path(os.getenv("DATABASE_PATH", "data/scrobbler.sqlite3"))
 
@@ -94,6 +98,7 @@ class Settings:
             track_tick_seconds=tick_seconds,
             auth_token_ttl_seconds=auth_ttl,
             scrobble_worker_seconds=worker_seconds,
+            thread_cleanup_check_seconds=cleanup_check_seconds,
             debug_music_messages=_parse_bool("DEBUG_MUSIC_MESSAGES"),
             sync_guild_id=sync_guild_id,
         )

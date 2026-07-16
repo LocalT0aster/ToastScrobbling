@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    import discord
+    pass
 
 from .domain import ControlAction, MusicEvent, PlaybackControl, Track, TrackStarted
 
@@ -18,7 +19,7 @@ _PROGRESS_RE = re.compile(
 )
 _NOW_PLAYING_RE = re.compile(r"\b(now|currently)\s+playing\b", re.IGNORECASE)
 _BY_RE = re.compile(r"(?:^|\s)(?:by|artist\s*:)\s+(.+)$", re.IGNORECASE)
-_SEPARATOR_RE = re.compile(r"\s+(?:—|–|-|•|·|\|)\s+")
+_SEPARATOR_RE = re.compile(r"\s+(?:—|–|-|•|·|\|)\s+")  # noqa: RUF001
 
 _CONTROL_PATTERNS: tuple[tuple[ControlAction, re.Pattern[str]], ...] = (
     (
@@ -121,9 +122,7 @@ class MusicMessageParser:
         control = self._extract_control(blocks)
         return PlaybackControl(control) if control is not None else None
 
-    def _looks_like_track_start(
-        self, snapshot: MessageSnapshot, blocks: list[str]
-    ) -> bool:
+    def _looks_like_track_start(self, snapshot: MessageSnapshot, blocks: list[str]) -> bool:
         if any(_NOW_PLAYING_RE.search(block) for block in blocks):
             return True
 
@@ -137,7 +136,7 @@ class MusicMessageParser:
         joined = "\n".join(blocks)
         return _PROGRESS_RE.search(joined) is not None and bool(_MARKDOWN_LINK_RE.search(joined))
 
-    def _extract_control(self, blocks: list[str]) -> ControlAction | None:
+    def _extract_control(self, blocks: Iterable[str]) -> ControlAction | None:
         for block in blocks:
             normalized = self._clean_text(block).strip()
             for action, pattern in _CONTROL_PATTERNS:
@@ -154,8 +153,7 @@ class MusicMessageParser:
 
     def _extract_track_from_embed(self, embed: EmbedSnapshot) -> Track | None:
         fields = {
-            self._normalize_label(name): self._clean_text(value)
-            for name, value in embed.fields
+            self._normalize_label(name): self._clean_text(value) for name, value in embed.fields
         }
         title = self._first_field(fields, "title", "track", "song", "current track")
         artist = self._first_field(fields, "artist", "author", "uploader")
@@ -323,7 +321,6 @@ class MusicMessageParser:
                 return value
         return None
 
-
     @staticmethod
     def _control_headers(snapshot: MessageSnapshot) -> Iterable[str]:
         if snapshot.content:
@@ -363,7 +360,7 @@ class MusicMessageParser:
     def _clean_entity(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        value = cls._clean_text(value).strip("'\"“”‘’ •┃|—-")
+        value = cls._clean_text(value).strip("'\"“”‘’ •┃|—-")  # noqa: RUF001
         value = _TIME_RE.sub("", value)
         value = re.sub(r"\s+", " ", value).strip(" •┃|—-")
         return value or None

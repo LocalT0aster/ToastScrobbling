@@ -29,3 +29,12 @@ class QueuedScrobble:
     duration_seconds: int
     started_at: int
     attempts: int
+
+
+@dataclass(frozen=True, slots=True)
+class ThreadCleanupSchedule:
+    thread_id: int
+    guild_id: int
+    marker_message_id: int
+    enabled_by_user_id: int
+    next_cleanup_at: int

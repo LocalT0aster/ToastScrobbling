@@ -8,7 +8,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from .models import LastFmAccount, PendingLink, QueuedScrobble
+from .models import LastFmAccount, PendingLink, QueuedScrobble, ThreadCleanupSchedule
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS lastfm_accounts (
@@ -45,6 +45,19 @@ CREATE TABLE IF NOT EXISTS scrobble_queue (
 
 CREATE INDEX IF NOT EXISTS idx_scrobble_queue_due
 ON scrobble_queue(status, next_attempt_at);
+
+CREATE TABLE IF NOT EXISTS thread_cleanup_schedules (
+    thread_id INTEGER PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    marker_message_id INTEGER NOT NULL,
+    enabled_by_user_id INTEGER NOT NULL,
+    next_cleanup_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_thread_cleanup_due
+ON thread_cleanup_schedules(next_cleanup_at);
 """
 
 
@@ -120,14 +133,18 @@ class Database:
         now = int(time.time())
         with self._lock, self._conn():
             self._conn().execute("DELETE FROM pending_links WHERE expires_at < ?", (now,))
-            row = self._conn().execute(
-                """
+            row = (
+                self._conn()
+                .execute(
+                    """
                 SELECT discord_user_id, token, expires_at
                 FROM pending_links
                 WHERE discord_user_id = ?
                 """,
-                (user_id,),
-            ).fetchone()
+                    (user_id,),
+                )
+                .fetchone()
+            )
         if row is None:
             return None
         return PendingLink(
@@ -146,9 +163,7 @@ class Database:
     async def upsert_account(
         self, user_id: int, username: str, encrypted_session_key: bytes
     ) -> None:
-        await asyncio.to_thread(
-            self._upsert_account_sync, user_id, username, encrypted_session_key
-        )
+        await asyncio.to_thread(self._upsert_account_sync, user_id, username, encrypted_session_key)
 
     def _upsert_account_sync(
         self, user_id: int, username: str, encrypted_session_key: bytes
@@ -175,14 +190,18 @@ class Database:
 
     def _get_account_sync(self, user_id: int) -> LastFmAccount | None:
         with self._lock:
-            row = self._conn().execute(
-                """
+            row = (
+                self._conn()
+                .execute(
+                    """
                 SELECT discord_user_id, lastfm_username, encrypted_session_key
                 FROM lastfm_accounts
                 WHERE discord_user_id = ?
                 """,
-                (user_id,),
-            ).fetchone()
+                    (user_id,),
+                )
+                .fetchone()
+            )
         if row is None:
             return None
         return LastFmAccount(
@@ -199,11 +218,15 @@ class Database:
             return set()
         placeholders = ",".join("?" for _ in user_ids)
         with self._lock:
-            rows = self._conn().execute(
-                f"SELECT discord_user_id FROM lastfm_accounts "
-                f"WHERE discord_user_id IN ({placeholders})",
-                tuple(user_ids),
-            ).fetchall()
+            rows = (
+                self._conn()
+                .execute(
+                    f"SELECT discord_user_id FROM lastfm_accounts "
+                    f"WHERE discord_user_id IN ({placeholders})",
+                    tuple(user_ids),
+                )
+                .fetchall()
+            )
         return {int(row["discord_user_id"]) for row in rows}
 
     async def delete_account(self, user_id: int) -> bool:
@@ -401,3 +424,165 @@ class Database:
                 """,
                 (error[:1000], queue_id),
             )
+
+    async def upsert_thread_cleanup(
+        self,
+        *,
+        thread_id: int,
+        guild_id: int,
+        marker_message_id: int,
+        enabled_by_user_id: int,
+        next_cleanup_at: int,
+    ) -> None:
+        await asyncio.to_thread(
+            self._upsert_thread_cleanup_sync,
+            thread_id,
+            guild_id,
+            marker_message_id,
+            enabled_by_user_id,
+            next_cleanup_at,
+        )
+
+    def _upsert_thread_cleanup_sync(
+        self,
+        thread_id: int,
+        guild_id: int,
+        marker_message_id: int,
+        enabled_by_user_id: int,
+        next_cleanup_at: int,
+    ) -> None:
+        now = int(time.time())
+        with self._lock, self._conn():
+            self._conn().execute(
+                """
+                INSERT INTO thread_cleanup_schedules(
+                    thread_id,
+                    guild_id,
+                    marker_message_id,
+                    enabled_by_user_id,
+                    next_cleanup_at,
+                    created_at,
+                    updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(thread_id) DO UPDATE SET
+                    guild_id = excluded.guild_id,
+                    marker_message_id = excluded.marker_message_id,
+                    enabled_by_user_id = excluded.enabled_by_user_id,
+                    next_cleanup_at = excluded.next_cleanup_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    thread_id,
+                    guild_id,
+                    marker_message_id,
+                    enabled_by_user_id,
+                    next_cleanup_at,
+                    now,
+                    now,
+                ),
+            )
+
+    async def get_thread_cleanup(self, thread_id: int) -> ThreadCleanupSchedule | None:
+        return await asyncio.to_thread(self._get_thread_cleanup_sync, thread_id)
+
+    def _get_thread_cleanup_sync(self, thread_id: int) -> ThreadCleanupSchedule | None:
+        with self._lock:
+            row = (
+                self._conn()
+                .execute(
+                    """
+                SELECT thread_id,
+                       guild_id,
+                       marker_message_id,
+                       enabled_by_user_id,
+                       next_cleanup_at
+                FROM thread_cleanup_schedules
+                WHERE thread_id = ?
+                """,
+                    (thread_id,),
+                )
+                .fetchone()
+            )
+        return self._thread_cleanup_from_row(row) if row is not None else None
+
+    async def list_due_thread_cleanups(
+        self,
+        *,
+        now: int,
+        limit: int = 25,
+    ) -> list[ThreadCleanupSchedule]:
+        return await asyncio.to_thread(self._list_due_thread_cleanups_sync, now, limit)
+
+    def _list_due_thread_cleanups_sync(
+        self,
+        now: int,
+        limit: int,
+    ) -> list[ThreadCleanupSchedule]:
+        with self._lock:
+            rows = (
+                self._conn()
+                .execute(
+                    """
+                SELECT thread_id,
+                       guild_id,
+                       marker_message_id,
+                       enabled_by_user_id,
+                       next_cleanup_at
+                FROM thread_cleanup_schedules
+                WHERE next_cleanup_at <= ?
+                ORDER BY next_cleanup_at, thread_id
+                LIMIT ?
+                """,
+                    (now, limit),
+                )
+                .fetchall()
+            )
+        return [self._thread_cleanup_from_row(row) for row in rows]
+
+    async def reschedule_thread_cleanup(
+        self,
+        thread_id: int,
+        *,
+        next_cleanup_at: int,
+    ) -> None:
+        await asyncio.to_thread(
+            self._reschedule_thread_cleanup_sync,
+            thread_id,
+            next_cleanup_at,
+        )
+
+    def _reschedule_thread_cleanup_sync(
+        self,
+        thread_id: int,
+        next_cleanup_at: int,
+    ) -> None:
+        with self._lock, self._conn():
+            self._conn().execute(
+                """
+                UPDATE thread_cleanup_schedules
+                SET next_cleanup_at = ?, updated_at = ?
+                WHERE thread_id = ?
+                """,
+                (next_cleanup_at, int(time.time()), thread_id),
+            )
+
+    async def delete_thread_cleanup(self, thread_id: int) -> bool:
+        return await asyncio.to_thread(self._delete_thread_cleanup_sync, thread_id)
+
+    def _delete_thread_cleanup_sync(self, thread_id: int) -> bool:
+        with self._lock, self._conn():
+            cursor = self._conn().execute(
+                "DELETE FROM thread_cleanup_schedules WHERE thread_id = ?",
+                (thread_id,),
+            )
+            return cursor.rowcount > 0
+
+    @staticmethod
+    def _thread_cleanup_from_row(row: sqlite3.Row) -> ThreadCleanupSchedule:
+        return ThreadCleanupSchedule(
+            thread_id=int(row["thread_id"]),
+            guild_id=int(row["guild_id"]),
+            marker_message_id=int(row["marker_message_id"]),
+            enabled_by_user_id=int(row["enabled_by_user_id"]),
+            next_cleanup_at=int(row["next_cleanup_at"]),
+        )

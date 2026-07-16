@@ -133,11 +133,7 @@ class PlaybackManager:
         now = time.monotonic()
         async with self._lock:
             playback = self._playbacks.get(guild_id)
-            if (
-                playback is None
-                or playback.music_bot_id != music_bot_id
-                or not playback.is_playing
-            ):
+            if playback is None or playback.music_bot_id != music_bot_id or not playback.is_playing:
                 return
             await self._evaluate_locked(playback, now)
             for progress in playback.listeners.values():
@@ -149,11 +145,7 @@ class PlaybackManager:
         now = time.monotonic()
         async with self._lock:
             playback = self._playbacks.get(guild.id)
-            if (
-                playback is None
-                or playback.music_bot_id != music_bot_id
-                or playback.is_playing
-            ):
+            if playback is None or playback.music_bot_id != music_bot_id or playback.is_playing:
                 return
             channel = guild.get_channel(playback.voice_channel_id)
             if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
@@ -167,9 +159,7 @@ class PlaybackManager:
                 progress.set_active(self._is_listening(member.voice, channel.id), now)
             logger.info("Resumed playback tracking in guild %s", guild.id)
 
-    async def control_stop(
-        self, guild_id: int, *, music_bot_id: int, reason: str
-    ) -> None:
+    async def control_stop(self, guild_id: int, *, music_bot_id: int, reason: str) -> None:
         now = time.monotonic()
         async with self._lock:
             playback = self._playbacks.get(guild_id)
@@ -207,9 +197,7 @@ class PlaybackManager:
                 ):
                     await self._evaluate_locked(playback, now)
                     self._playbacks.pop(member.guild.id, None)
-                    logger.info(
-                        "Music bot left tracked voice channel in guild %s", member.guild.id
-                    )
+                    logger.info("Music bot left tracked voice channel in guild %s", member.guild.id)
                 return
 
             if member.bot:

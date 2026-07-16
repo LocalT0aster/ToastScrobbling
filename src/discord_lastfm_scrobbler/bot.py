@@ -8,7 +8,8 @@ from dataclasses import asdict, replace
 import discord
 from discord.ext import commands
 
-from .commands import LastFmCommands
+from .account_link import LastFmLinkService
+from .commands import LastFmCommands, LastFmConfirmView
 from .config import Settings
 from .crypto import SessionCipher
 from .db import Database
@@ -16,6 +17,8 @@ from .domain import ControlAction, PlaybackControl, TrackStarted
 from .lastfm import LastFmClient
 from .parsers import MessageSnapshot, MusicMessageParser
 from .playback import PlaybackManager
+from .thread_cleanup import ThreadCleanupService
+from .thread_commands import ThreadCommands
 from .worker import ScrobbleWorker
 
 logger = logging.getLogger(__name__)
@@ -41,10 +44,19 @@ class ScrobblerBot(commands.Bot):
         self.database = Database(settings.database_path)
         self.lastfm = LastFmClient(settings.lastfm_api_key, settings.lastfm_api_secret)
         self.cipher = SessionCipher(settings.encryption_key)
+        self.lastfm_link = LastFmLinkService(
+            self.database,
+            self.lastfm,
+            self.cipher,
+            auth_token_ttl_seconds=settings.auth_token_ttl_seconds,
+        )
         self.parser = MusicMessageParser()
         self._latest_music_event: dict[tuple[int, int], float] = {}
-        self.playback = PlaybackManager(
-            self.database, tick_seconds=settings.track_tick_seconds
+        self.playback = PlaybackManager(self.database, tick_seconds=settings.track_tick_seconds)
+        self.thread_cleanup = ThreadCleanupService(
+            self,
+            self.database,
+            check_interval_seconds=settings.thread_cleanup_check_seconds,
         )
         self.scrobble_worker = ScrobbleWorker(
             self.database,
@@ -56,16 +68,12 @@ class ScrobblerBot(commands.Bot):
     async def setup_hook(self) -> None:
         await self.database.connect()
         await self.lastfm.start()
-        await self.add_cog(
-            LastFmCommands(
-                self.database,
-                self.lastfm,
-                self.cipher,
-                auth_token_ttl_seconds=self.settings.auth_token_ttl_seconds,
-            )
-        )
+        self.add_view(LastFmConfirmView(self.lastfm_link))
+        await self.add_cog(LastFmCommands(self.database, self.lastfm_link))
+        await self.add_cog(ThreadCommands(self.database, self.thread_cleanup))
         self.playback.start()
         self.scrobble_worker.start()
+        self.thread_cleanup.start()
 
         if self.settings.sync_guild_id is not None:
             guild = discord.Object(id=self.settings.sync_guild_id)
@@ -83,6 +91,7 @@ class ScrobblerBot(commands.Bot):
     async def close(self) -> None:
         await self.playback.close()
         await self.scrobble_worker.close()
+        await self.thread_cleanup.close()
         await self.lastfm.close()
         await self.database.close()
         await super().close()
@@ -169,13 +178,9 @@ class ScrobblerBot(commands.Bot):
         if not isinstance(event, PlaybackControl):
             return
         if event.action is ControlAction.PAUSE:
-            await self.playback.control_pause(
-                message.guild.id, music_bot_id=message.author.id
-            )
+            await self.playback.control_pause(message.guild.id, music_bot_id=message.author.id)
         elif event.action is ControlAction.RESUME:
-            await self.playback.control_resume(
-                message.guild, music_bot_id=message.author.id
-            )
+            await self.playback.control_resume(message.guild, music_bot_id=message.author.id)
         else:
             await self.playback.control_stop(
                 message.guild.id,

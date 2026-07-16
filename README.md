@@ -1,6 +1,6 @@
 # Discord Last.fm Scrobbler
 
-A Discord bot that watches configured music bots such as Jockie Music and Minerea, tracks who is actually listening in their voice channel, and scrobbles eligible plays to each linked user's Last.fm account.
+A Discord bot that watches configured music bots such as Jockie Music and Minerea, tracks who is actually listening in their voice channel, scrobbles eligible plays to each linked user's Last.fm account, and provides moderator-controlled thread cleanup utilities.
 
 ## Counting rule
 
@@ -21,9 +21,10 @@ Discord does not expose a user's local output volume, so the bot cannot detect s
 - `discord.py` receives music-bot messages and voice-state changes.
 - `parsers.py` extracts track metadata and playback controls from Jockie-/Minerea-like messages and embeds.
 - `PlaybackManager` maintains independent listening intervals for every human listener.
-- SQLite stores linked accounts and a unique, retryable scrobble outbox.
+- SQLite stores linked accounts, a unique retryable scrobble outbox, and persistent weekly thread-cleanup schedules.
 - Last.fm session keys are encrypted at rest with Fernet.
-- Users authorize through Last.fm's browser flow; this bot never receives their Last.fm password.
+- Users receive the Last.fm authorization flow in a direct message; this bot never receives their Last.fm password.
+- The DM confirmation button is persistent, so an outstanding setup can still be completed after a bot restart.
 
 ## Requirements
 
@@ -37,10 +38,10 @@ Discord does not expose a user's local output volume, so the bot cannot detect s
 1. Create an application in the Discord Developer Portal and add a bot user.
 2. Under **Bot → Privileged Gateway Intents**, enable **Message Content Intent**. Discord classifies message content, embeds, attachments, and components as message-content data, so the parser cannot work without it.
 3. Invite the bot with the `bot` and `applications.commands` scopes.
-4. Grant it at least **View Channels** and **Send Messages** in the relevant server/channel. It must be able to see the channel where the music bot posts playback updates.
+4. Grant it at least **View Channels** and **Send Messages** where music bots post playback updates. For thread cleanup, also grant **Read Message History**, **Manage Messages**, **Send Messages in Threads**, and **Manage Threads** on the relevant parent channels.
 5. Enable Discord Developer Mode, right-click every Jockie Music/Minerea bot instance you use, and choose **Copy User ID**. Jockie can have multiple instances with different IDs.
 
-The Server Members privileged intent is not required. The bot caches voice-channel members through voice-state events.
+The Server Members privileged intent is not required. The bot caches voice-channel members through voice-state events. Users must allow direct messages from the server while linking Last.fm; the bot reports privately when Discord blocks the setup DM.
 
 ## 2. Create a Last.fm API account
 
@@ -77,20 +78,37 @@ uv run discord-lastfm-scrobbler
 
 `uv sync` creates the environment and generates/updates `uv.lock`. Commit the lockfile after resolving dependencies on a networked machine.
 
-## 5. Link a Last.fm account
+## 5. Link a Last.fm account in DMs
 
-Each listener runs:
+Each listener runs `/lastfm setup` in a server where the bot is installed. The bot replies privately in the server and sends the actual setup to that user's direct messages:
 
-1. `/lastfm link`
-2. Opens the private **Authorize on Last.fm** button and grants access
-3. `/lastfm confirm`
+1. Open the **Authorize the Discord scrobbler on Last.fm** link in the DM.
+2. Grant access on Last.fm. The Discord bot never receives the user's password.
+3. Return to the DM and press **Check authorization**.
+
+The confirmation button is registered as a persistent Discord view, so it continues working after a bot restart as long as the Last.fm token has not expired. If a user blocks server DMs, the pending token is discarded and the bot asks them to enable DMs before retrying.
 
 Other commands:
 
-- `/lastfm status`
-- `/lastfm unlink`
+- `/lastfm link` is a compatibility alias for `/lastfm setup`.
+- `/lastfm confirm` is a fallback when the DM button cannot be used.
+- `/lastfm status` shows the linked account.
+- `/lastfm unlink` removes the account and any pending setup.
 
-Accounts are global to the Discord user, not tied to one server.
+Accounts are global to the Discord user, not tied to one server. Completing a new setup replaces the previously linked Last.fm account for that Discord user.
+
+## 6. Thread cleanup utilities
+
+Run these slash commands inside the thread being managed. They require **Manage Messages**; weekly scheduling also requires **Manage Threads**.
+
+- `/thread wipe` deletes every message except the thread's first message. If weekly cleanup is active, its marker is preserved too.
+- `/thread weekly-enable` immediately wipes the thread to its first message, posts the cleanup marker as the second message, and schedules cleanup every seven days.
+- `/thread weekly-status` shows whether the schedule is active and its next run.
+- `/thread weekly-disable` removes the schedule and marker.
+
+Weekly schedules are stored in SQLite and survive bot restarts. At each run, the first message and marker are kept. If the marker was manually deleted, the next run clears the thread to its first message and recreates the marker. Archived threads are temporarily unarchived for cleanup and restored afterward.
+
+`THREAD_CLEANUP_CHECK_SECONDS` controls how often the worker checks for due schedules; it defaults to five minutes. It does not change the seven-day cleanup interval.
 
 ## Music-bot parsing
 
@@ -117,10 +135,10 @@ The embed's duration is preferred. If it is absent, the bot asks Last.fm `track.
 
 ## Persistence and failure behavior
 
-- Linked accounts and eligible scrobbles survive restarts.
+- Linked accounts, eligible scrobbles, and weekly thread-cleanup schedules survive restarts.
 - Temporary Last.fm failures use exponential backoff.
 - Duplicate queue entries are prevented with a per-playback/per-user unique key.
-- Invalid or revoked Last.fm sessions are marked failed; the user must run `/lastfm link` again.
+- Invalid or revoked Last.fm sessions are marked failed; the user must run `/lastfm setup` again.
 - Active playback state is not reconstructed after a bot restart. Tracking resumes on the next recognized now-playing message.
 
 Protect `.env`, the SQLite database, and `APP_ENCRYPTION_KEY`. Encryption at rest protects the database file by itself, but anyone with both the key and database can recover Last.fm session keys.
@@ -129,14 +147,17 @@ Protect `.env`, the SQLite database, and `APP_ENCRYPTION_KEY`. Encryption at res
 
 ```text
 src/discord_lastfm_scrobbler/
+├── account_link.py # Last.fm setup and confirmation service
 ├── bot.py          # Discord events and application lifecycle
-├── commands.py     # /lastfm account-link commands
+├── commands.py     # /lastfm DM setup and account commands
 ├── config.py       # environment configuration
 ├── crypto.py       # session-key encryption
 ├── db.py           # SQLite accounts and durable outbox
 ├── domain.py       # track/control/listener models
 ├── lastfm.py       # signed Last.fm API client
 ├── parsers.py      # Jockie/Minerea-style message parsing
-├── playback.py     # per-user halfway tracking
-└── worker.py       # retrying scrobble submission
+├── playback.py        # per-user halfway tracking
+├── thread_cleanup.py  # manual and scheduled thread wiping
+├── thread_commands.py # /thread utility commands
+└── worker.py          # retrying scrobble submission
 ```

@@ -55,9 +55,7 @@ class LastFmClient:
         return token
 
     async def get_session(self, token: str) -> tuple[str, str]:
-        payload = await self._request(
-            "auth.getSession", {"token": token}, signed=True, write=False
-        )
+        payload = await self._request("auth.getSession", {"token": token}, signed=True, write=False)
         session = payload.get("session")
         if not isinstance(session, dict):
             raise LastFmError("Last.fm returned no session")
@@ -170,9 +168,7 @@ class LastFmClient:
                 if response.status == 429:
                     raise LastFmError("Last.fm rate limit exceeded", code=29, retryable=True)
                 if response.status >= 500:
-                    raise LastFmError(
-                        f"Last.fm HTTP {response.status}", retryable=True
-                    )
+                    raise LastFmError(f"Last.fm HTTP {response.status}", retryable=True)
                 if response.status >= 400:
                     raise LastFmError(f"Last.fm HTTP {response.status}")
                 payload = cast(dict[str, Any], await response.json(content_type=None))
