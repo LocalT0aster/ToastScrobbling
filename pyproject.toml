@@ -3,7 +3,7 @@ name = "discord-lastfm-scrobbler"
 version = "0.1.0"
 description = "Scrobble Discord music-bot playback to linked Last.fm accounts."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 license = { text = "MIT" }
 authors = [{ name = "OpenAI" }]
 dependencies = [
@@ -37,7 +37,7 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 
 [tool.ruff]
-target-version = "py312"
+target-version = "py314"
 line-length = 100
 src = ["src", "tests"]
 
@@ -45,7 +45,7 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "B", "UP", "ASYNC", "RUF"]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.14"
 strict = true
 packages = ["discord_lastfm_scrobbler"]
 mypy_path = "src"

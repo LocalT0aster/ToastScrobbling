@@ -28,7 +28,7 @@ Discord does not expose a user's local output volume, so the bot cannot detect s
 ## Requirements
 
 - [`uv`](https://docs.astral.sh/uv/)
-- Python 3.12 or newer; `.python-version` selects Python 3.13 by default
+- Python 3.14 or newer; `.python-version` selects Python 3.14 by default
 - A Discord application and bot token
 - A Last.fm API key and shared secret
 
