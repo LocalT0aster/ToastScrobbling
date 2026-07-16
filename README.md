@@ -1,0 +1,142 @@
+# Discord Last.fm Scrobbler
+
+A Discord bot that watches configured music bots such as Jockie Music and Minerea, tracks who is actually listening in their voice channel, and scrobbles eligible plays to each linked user's Last.fm account.
+
+## Counting rule
+
+The threshold is deliberately **50% of the full track duration per user**:
+
+- Listening time accumulates only while the user is in the same voice/stage channel as the music bot.
+- Self-deafened and server-deafened time does not count.
+- Leaving and rejoining the same track preserves already-heard time.
+- Paused time does not count when the music bot emits a recognizable pause/resume message.
+- A skip or stop before that user's halfway threshold does not count.
+- Once that user reaches halfway, the scrobble is durably queued. Skipping afterward still counts.
+- There is no Last.fm-style four-minute shortcut for long tracks; this project follows the requested halfway rule literally.
+
+Discord does not expose a user's local output volume, so the bot cannot detect someone who locally muted Discord without using Discord's deafening control.
+
+## Architecture
+
+- `discord.py` receives music-bot messages and voice-state changes.
+- `parsers.py` extracts track metadata and playback controls from Jockie-/Minerea-like messages and embeds.
+- `PlaybackManager` maintains independent listening intervals for every human listener.
+- SQLite stores linked accounts and a unique, retryable scrobble outbox.
+- Last.fm session keys are encrypted at rest with Fernet.
+- Users authorize through Last.fm's browser flow; this bot never receives their Last.fm password.
+
+## Requirements
+
+- [`uv`](https://docs.astral.sh/uv/)
+- Python 3.12 or newer; `.python-version` selects Python 3.13 by default
+- A Discord application and bot token
+- A Last.fm API key and shared secret
+
+## 1. Create and configure the Discord bot
+
+1. Create an application in the Discord Developer Portal and add a bot user.
+2. Under **Bot → Privileged Gateway Intents**, enable **Message Content Intent**. Discord classifies message content, embeds, attachments, and components as message-content data, so the parser cannot work without it.
+3. Invite the bot with the `bot` and `applications.commands` scopes.
+4. Grant it at least **View Channels** and **Send Messages** in the relevant server/channel. It must be able to see the channel where the music bot posts playback updates.
+5. Enable Discord Developer Mode, right-click every Jockie Music/Minerea bot instance you use, and choose **Copy User ID**. Jockie can have multiple instances with different IDs.
+
+The Server Members privileged intent is not required. The bot caches voice-channel members through voice-state events.
+
+## 2. Create a Last.fm API account
+
+Create an API account at Last.fm and copy its API key and shared secret. The account-link flow uses Last.fm's desktop-style token authorization and stores the resulting session key.
+
+## 3. Configure the project
+
+```bash
+cp .env.example .env
+uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Put the generated value into `APP_ENCRYPTION_KEY`, then fill in:
+
+```dotenv
+DISCORD_TOKEN=...
+LASTFM_API_KEY=...
+LASTFM_API_SECRET=...
+APP_ENCRYPTION_KEY=...
+MUSIC_BOT_IDS=123456789012345678,987654321098765432
+```
+
+`MUSIC_TEXT_CHANNEL_IDS` is optional. Set it to a comma-separated allowlist when your music bots post unrelated messages in other channels.
+
+During development, set `SYNC_GUILD_ID` to your test server's ID so slash-command changes appear immediately. Remove it for global command sync in production.
+
+## 4. Install, test, and run with uv
+
+```bash
+uv sync --dev
+uv run pytest
+uv run discord-lastfm-scrobbler
+```
+
+`uv sync` creates the environment and generates/updates `uv.lock`. Commit the lockfile after resolving dependencies on a networked machine.
+
+## 5. Link a Last.fm account
+
+Each listener runs:
+
+1. `/lastfm link`
+2. Opens the private **Authorize on Last.fm** button and grants access
+3. `/lastfm confirm`
+
+Other commands:
+
+- `/lastfm status`
+- `/lastfm unlink`
+
+Accounts are global to the Discord user, not tied to one server.
+
+## Music-bot parsing
+
+Discord music bots do not provide a standard inter-bot playback event. This implementation therefore parses their public messages and embeds using several patterns:
+
+- `Now Playing` / `Currently Playing` headings
+- labeled `Song`, `Track`, `Artist`, `Album`, and `Duration` fields
+- Markdown-linked track titles
+- `Artist — Title` / `Artist - Title`
+- progress text such as `00:42 / 03:33`
+- common pause, resume, skip, stop, disconnect, and queue-ended messages
+
+Jockie Music or Minerea can change their embed format without notice. When a configured message is not recognized, set:
+
+```dotenv
+DEBUG_MUSIC_MESSAGES=true
+```
+
+The bot will log a JSON snapshot of configured music-bot messages. Add the new format as a fixture in `tests/test_parser.py`, then adjust `src/discord_lastfm_scrobbler/parsers.py`. Restrict `MUSIC_TEXT_CHANNEL_IDS` first so diagnostics do not become noisy.
+
+## Duration fallback
+
+The embed's duration is preferred. If it is absent, the bot asks Last.fm `track.getInfo` for a duration. If neither source provides a positive duration, the track is not scrobbled because the halfway condition cannot be verified safely. Live streams are therefore intentionally unsupported.
+
+## Persistence and failure behavior
+
+- Linked accounts and eligible scrobbles survive restarts.
+- Temporary Last.fm failures use exponential backoff.
+- Duplicate queue entries are prevented with a per-playback/per-user unique key.
+- Invalid or revoked Last.fm sessions are marked failed; the user must run `/lastfm link` again.
+- Active playback state is not reconstructed after a bot restart. Tracking resumes on the next recognized now-playing message.
+
+Protect `.env`, the SQLite database, and `APP_ENCRYPTION_KEY`. Encryption at rest protects the database file by itself, but anyone with both the key and database can recover Last.fm session keys.
+
+## Project layout
+
+```text
+src/discord_lastfm_scrobbler/
+├── bot.py          # Discord events and application lifecycle
+├── commands.py     # /lastfm account-link commands
+├── config.py       # environment configuration
+├── crypto.py       # session-key encryption
+├── db.py           # SQLite accounts and durable outbox
+├── domain.py       # track/control/listener models
+├── lastfm.py       # signed Last.fm API client
+├── parsers.py      # Jockie/Minerea-style message parsing
+├── playback.py     # per-user halfway tracking
+└── worker.py       # retrying scrobble submission
+```
