@@ -28,10 +28,10 @@ Discord does not expose a user's local output volume, so the bot cannot detect s
 
 ## Requirements
 
-- [`uv`](https://docs.astral.sh/uv/)
-- Python 3.14 or newer; `.python-version` selects Python 3.14 by default
 - A Discord application and bot token
 - A Last.fm API key and shared secret
+- For a native install: [`uv`](https://docs.astral.sh/uv/) and Python 3.14
+- For a container install: Docker Engine with the Compose plugin; host Python and uv are not required
 
 ## 1. Create and configure the Discord bot
 
@@ -78,7 +78,140 @@ uv run discord-lastfm-scrobbler
 
 `uv sync` creates the environment and generates/updates `uv.lock`. Commit the lockfile after resolving dependencies on a networked machine.
 
-## 5. Link a Last.fm account in DMs
+## 5. Run on a server with Docker Compose
+
+The production image uses a build/runtime split:
+
+- The builder is Chainguard's public Python development image. It contains `uv`, and dependency installation runs as UID `65532`, not root.
+- `uv` creates a non-editable `/app/.venv`. A committed `uv.lock` is enforced with `uv sync --locked` when present.
+- The final image is Chainguard's minimal Python runtime. It contains no shell, package manager, pip, uv, compiler, or project source tree outside the installed virtual environment.
+- Compose runs the bot as UID/GID `65532`, drops every Linux capability, enables `no-new-privileges`, makes the root filesystem read-only, limits PIDs, and mounts only `/data` and a small temporary `/tmp`.
+- No ports are published. Discord and Last.fm connections are outbound.
+
+This build/run split is preferable to installing into a separate Alpine runtime: copying a virtual environment between different libc or Python builds can break compiled wheels. The builder and runtime here use the same Chainguard Python ABI.
+
+### Prepare the server
+
+Install Docker Engine and its Compose plugin, then clone or extract this project. From the project directory:
+
+```bash
+cp .env.example .env
+```
+
+Fill the application settings in `.env` exactly as for the native setup. Keep:
+
+```dotenv
+DATABASE_PATH=data/scrobbler.sqlite3
+SCROBBLER_IMAGE=discord-lastfm-scrobbler:local
+SCROBBLER_VERSION=0.5.0
+SCROBBLER_DATA_VOLUME=discord-lastfm-scrobbler-data
+```
+
+Compose overrides `DATABASE_PATH` to `/data/scrobbler.sqlite3` inside the container. Do not place quotes around Discord IDs, tokens, or the Fernet key.
+
+For reproducible public images, generate and commit the lockfile before building:
+
+```bash
+uv lock
+uv lock --check
+```
+
+The Dockerfile can resolve dependencies when `uv.lock` is absent so a source archive remains buildable, but it prints a warning. Registry/CI builds should always include the lockfile.
+
+### Build and start locally
+
+```bash
+docker compose build --pull
+docker compose up -d
+docker compose logs -f bot
+```
+
+Useful checks:
+
+```bash
+docker compose ps
+docker compose logs --tail=200 bot
+docker compose restart bot
+```
+
+Stop the service without deleting its database:
+
+```bash
+docker compose down
+```
+
+Do not add `-v` unless you intentionally want to delete the named SQLite volume.
+
+### Publish a public multi-architecture image
+
+Log in to your registry, create a Buildx builder if necessary, and replace `REGISTRY/OWNER`:
+
+```bash
+docker login ghcr.io
+
+docker buildx create --use --name scrobbler-builder 2>/dev/null || \
+  docker buildx use scrobbler-builder
+
+docker buildx build \
+  --pull \
+  --platform linux/amd64,linux/arm64 \
+  --provenance=true \
+  --sbom=true \
+  --build-arg VERSION=0.5.0 \
+  --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --build-arg VCS_REF="$(git rev-parse --short HEAD 2>/dev/null || printf unknown)" \
+  -t REGISTRY/OWNER/discord-lastfm-scrobbler:0.5.0 \
+  -t REGISTRY/OWNER/discord-lastfm-scrobbler:latest \
+  --push .
+```
+
+On the server, set the published image in `.env`:
+
+```dotenv
+SCROBBLER_IMAGE=ghcr.io/OWNER/discord-lastfm-scrobbler:0.5.0
+```
+
+Then deploy without building from source:
+
+```bash
+docker compose pull
+docker compose up -d --no-build
+docker compose logs -f bot
+```
+
+Pin a version tag rather than `latest` for predictable upgrades. To upgrade, change `SCROBBLER_IMAGE`, then repeat `pull` and `up -d --no-build`.
+
+### Back up the SQLite volume
+
+Stop the bot first so the database and WAL files are consistent:
+
+```bash
+docker compose stop bot
+mkdir -p backups
+docker run --rm \
+  -v "${SCROBBLER_DATA_VOLUME:-discord-lastfm-scrobbler-data}:/data:ro" \
+  -v "$PWD/backups:/backup" \
+  alpine:3.23 \
+  tar -C /data -czf /backup/scrobbler-"$(date -u +%Y%m%dT%H%M%SZ)".tar.gz .
+docker compose start bot
+```
+
+Keep the backup together with the same `APP_ENCRYPTION_KEY`; the database alone cannot decrypt stored Last.fm session keys.
+
+### Restore a backup
+
+```bash
+docker compose down
+BACKUP=backups/scrobbler-YYYYMMDDTHHMMSSZ.tar.gz
+docker run --rm \
+  -v "${SCROBBLER_DATA_VOLUME:-discord-lastfm-scrobbler-data}:/data" \
+  -v "$PWD:/restore:ro" \
+  alpine:3.23 \
+  sh -c 'rm -rf /data/* /data/.[!.]* /data/..?* 2>/dev/null || true; tar -C /data -xzf "/restore/'"$BACKUP"'"; chown -R 65532:65532 /data'
+docker compose up -d
+```
+
+## 6. Link a Last.fm account in DMs
 
 Each listener runs `/lastfm setup` in a server where the bot is installed. The bot replies privately in the server and sends the actual setup to that user's direct messages:
 
@@ -97,7 +230,7 @@ Other commands:
 
 Accounts are global to the Discord user, not tied to one server. Completing a new setup replaces the previously linked Last.fm account for that Discord user.
 
-## 6. Thread cleanup utilities
+## 7. Thread cleanup utilities
 
 Run these slash commands inside the thread being managed. They require **Manage Messages**; weekly scheduling also requires **Manage Threads**.
 
