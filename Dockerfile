@@ -22,26 +22,16 @@ ENV PATH="/app/.venv/bin:${PATH}" \
 # Fail visibly if Chainguard's public rolling tag moves away from Python 3.14.
 RUN python -c 'import sys; assert sys.version_info[:2] == (3, 14), sys.version'
 
-# The build context excludes secrets, local databases, tests, and caches. A
-# committed uv.lock is picked up automatically when present.
+# The build context excludes secrets, local databases, tests, and caches.
 COPY --chown=65532:65532 . .
 
-# A committed uv.lock is used when present. The fallback keeps source archives
-# buildable, but public images should always be built from a committed lockfile.
+# A committed uv.lock is mandatory: --locked fails the build if the lockfile is
+# missing or out of sync with pyproject.toml, guaranteeing reproducible images.
 RUN --mount=type=cache,target=/tmp/uv-cache,uid=65532,gid=65532 \
-    if [ -f uv.lock ]; then \
-        uv sync --locked --no-dev --no-install-project --no-editable; \
-    else \
-        echo 'WARNING: uv.lock is missing; resolving dependencies during the image build' >&2; \
-        uv sync --no-dev --no-install-project --no-editable; \
-    fi
+    uv sync --locked --no-dev --no-install-project --no-editable
 
 RUN --mount=type=cache,target=/tmp/uv-cache,uid=65532,gid=65532 \
-    if [ -f uv.lock ]; then \
-        uv sync --locked --no-dev --no-editable; \
-    else \
-        uv sync --no-dev --no-editable; \
-    fi \
+    uv sync --locked --no-dev --no-editable \
     && mkdir -p /app/runtime-data \
     && touch /app/runtime-data/.keep
 
