@@ -70,9 +70,10 @@ class ThreadCleanupService:
         self._task: asyncio.Task[None] | None = None
         self._closed = False
 
-    def start(self) -> None:
+    def start(self) -> asyncio.Task[None] | None:
         if self._task is None:
             self._task = asyncio.create_task(self._run(), name="thread-cleanup-worker")
+        return self._task
 
     async def close(self) -> None:
         self._closed = True

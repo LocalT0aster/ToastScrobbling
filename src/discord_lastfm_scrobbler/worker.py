@@ -29,9 +29,10 @@ class ScrobbleWorker:
         self._task: asyncio.Task[None] | None = None
         self._closed = False
 
-    def start(self) -> None:
+    def start(self) -> asyncio.Task[None] | None:
         if self._task is None:
             self._task = asyncio.create_task(self._run(), name="lastfm-scrobble-worker")
+        return self._task
 
     async def close(self) -> None:
         self._closed = True
@@ -59,6 +60,11 @@ class ScrobbleWorker:
     async def _submit(self, scrobble: QueuedScrobble) -> None:
         account = await self._database.get_account(scrobble.discord_user_id)
         if account is None:
+            logger.warning(
+                "Dropping scrobble %s: Discord user %s no longer has a linked Last.fm account.",
+                scrobble.id,
+                scrobble.discord_user_id,
+            )
             await self._database.mark_scrobble_dead(
                 scrobble.id, error="Discord user no longer has a linked Last.fm account"
             )

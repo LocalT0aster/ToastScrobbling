@@ -63,6 +63,8 @@ class Settings:
     thread_cleanup_check_seconds: float
     debug_music_messages: bool
     sync_guild_id: int | None
+    socks_proxy_url: str | None
+    pipeline_summary_seconds: float
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -84,6 +86,14 @@ class Settings:
         if cleanup_check_seconds <= 0:
             raise ValueError("THREAD_CLEANUP_CHECK_SECONDS must be greater than zero")
 
+        pipeline_summary_seconds = float(os.getenv("PIPELINE_SUMMARY_SECONDS", "300"))
+        if pipeline_summary_seconds < 0:
+            raise ValueError(
+                "PIPELINE_SUMMARY_SECONDS must be zero (to disable) or greater than zero"
+            )
+
+        socks_proxy_url = os.getenv("SOCKS_PROXY_URL", "").strip() or None
+
         database_path = Path(os.getenv("DATABASE_PATH", "data/scrobbler.sqlite3"))
 
         return cls(
@@ -101,4 +111,6 @@ class Settings:
             thread_cleanup_check_seconds=cleanup_check_seconds,
             debug_music_messages=_parse_bool("DEBUG_MUSIC_MESSAGES"),
             sync_guild_id=sync_guild_id,
+            socks_proxy_url=socks_proxy_url,
+            pipeline_summary_seconds=pipeline_summary_seconds,
         )

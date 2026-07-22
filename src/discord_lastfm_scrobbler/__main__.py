@@ -14,8 +14,13 @@ def main() -> None:
         print(f"Configuration error: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
 
+    level_name = settings.log_level.strip().upper()
+    level = getattr(logging, level_name, None)
+    if not isinstance(level, int):
+        print(f"Unknown LOG_LEVEL {settings.log_level!r}; falling back to INFO.", file=sys.stderr)
+        level = logging.INFO
     logging.basicConfig(
-        level=getattr(logging, settings.log_level, logging.INFO),
+        level=level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     bot = ScrobblerBot(settings)

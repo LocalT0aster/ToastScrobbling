@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import asdict, replace
 
 import discord
@@ -15,6 +18,7 @@ from .crypto import SessionCipher
 from .db import Database
 from .domain import ControlAction, PlaybackControl, TrackStarted
 from .lastfm import LastFmClient
+from .net import build_socks_connector, redact_url
 from .parsers import MessageSnapshot, MusicMessageParser
 from .playback import PlaybackManager
 from .thread_cleanup import ThreadCleanupService
@@ -22,6 +26,21 @@ from .thread_commands import ThreadCommands
 from .worker import ScrobbleWorker
 
 logger = logging.getLogger(__name__)
+
+
+def _log_task_exit(name: str) -> Callable[[asyncio.Task[None]], None]:
+    """Build a done-callback that surfaces an unexpected worker-task exit."""
+
+    def _callback(task: asyncio.Task[None]) -> None:
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.error("Background task %s crashed: %r", name, exc)
+        else:
+            logger.error("Background task %s exited unexpectedly", name)
+
+    return _callback
 
 
 class ScrobblerBot(commands.Bot):
@@ -39,10 +58,15 @@ class ScrobblerBot(commands.Bot):
             command_prefix=commands.when_mentioned,
             intents=intents,
             member_cache_flags=member_cache_flags,
+            connector=build_socks_connector(settings.socks_proxy_url),
         )
         self.settings = settings
         self.database = Database(settings.database_path)
-        self.lastfm = LastFmClient(settings.lastfm_api_key, settings.lastfm_api_secret)
+        self.lastfm = LastFmClient(
+            settings.lastfm_api_key,
+            settings.lastfm_api_secret,
+            connector=build_socks_connector(settings.socks_proxy_url),
+        )
         self.cipher = SessionCipher(settings.encryption_key)
         self.lastfm_link = LastFmLinkService(
             self.database,
@@ -52,6 +76,7 @@ class ScrobblerBot(commands.Bot):
         )
         self.parser = MusicMessageParser()
         self._latest_music_event: dict[tuple[int, int], float] = {}
+        self._summary_task: asyncio.Task[None] | None = None
         self.playback = PlaybackManager(self.database, tick_seconds=settings.track_tick_seconds)
         self.thread_cleanup = ThreadCleanupService(
             self,
@@ -66,14 +91,25 @@ class ScrobblerBot(commands.Bot):
         )
 
     async def setup_hook(self) -> None:
+        if self.settings.socks_proxy_url:
+            logger.info(
+                "Routing Discord/Last.fm outbound through SOCKS proxy %s",
+                redact_url(self.settings.socks_proxy_url),
+            )
         await self.database.connect()
         await self.lastfm.start()
         self.add_view(LastFmConfirmView(self.lastfm_link))
         await self.add_cog(LastFmCommands(self.database, self.lastfm_link))
         await self.add_cog(ThreadCommands(self.database, self.thread_cleanup))
-        self.playback.start()
-        self.scrobble_worker.start()
-        self.thread_cleanup.start()
+        for name, task in (
+            ("playback-threshold-worker", self.playback.start()),
+            ("lastfm-scrobble-worker", self.scrobble_worker.start()),
+            ("thread-cleanup-worker", self.thread_cleanup.start()),
+        ):
+            if task is not None:
+                task.add_done_callback(_log_task_exit(name))
+
+        self._start_pipeline_summary()
 
         if self.settings.sync_guild_id is not None:
             guild = discord.Object(id=self.settings.sync_guild_id)
@@ -89,6 +125,11 @@ class ScrobblerBot(commands.Bot):
             logger.info("Synced %s global application commands", len(synced))
 
     async def close(self) -> None:
+        if self._summary_task is not None:
+            self._summary_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._summary_task
+            self._summary_task = None
         await self.playback.close()
         await self.scrobble_worker.close()
         await self.thread_cleanup.close()
@@ -99,6 +140,36 @@ class ScrobblerBot(commands.Bot):
     async def on_ready(self) -> None:
         if self.user is not None:
             logger.info("Logged in as %s (%s)", self.user, self.user.id)
+
+    def _start_pipeline_summary(self) -> None:
+        if self.settings.pipeline_summary_seconds <= 0:
+            return
+        if self._summary_task is None:
+            self._summary_task = asyncio.create_task(
+                self._run_pipeline_summary(), name="pipeline-summary"
+            )
+
+    async def _run_pipeline_summary(self) -> None:
+        interval = self.settings.pipeline_summary_seconds
+        try:
+            while not self.is_closed():
+                await asyncio.sleep(interval)
+                stats = await self.database.scrobble_queue_stats()
+                playback = await self.playback.active_state_summary()
+                logger.info(
+                    "Pipeline: %s track(s), %s listener(s), %s queued this session; "
+                    "queue pending=%s processing=%s retry=%s completed=%s dead=%s",
+                    playback.active_tracks,
+                    playback.listeners,
+                    playback.queued_user_ids,
+                    stats.pending,
+                    stats.processing,
+                    stats.retry,
+                    stats.completed,
+                    stats.dead,
+                )
+        except asyncio.CancelledError:
+            raise
 
     async def on_message(self, message: discord.Message) -> None:
         await self._handle_music_message(message)
@@ -127,6 +198,15 @@ class ScrobblerBot(commands.Bot):
         snapshot = MessageSnapshot.from_discord(message)
         event = self.parser.parse(snapshot)
         if event is None:
+            if snapshot.embeds:
+                logger.warning(
+                    "Could not parse embedded music-bot message from bot %s in channel %s "
+                    "(%s embed(s)); possible format drift. "
+                    "Enable DEBUG_MUSIC_MESSAGES for the raw payload.",
+                    message.author.id,
+                    message.channel.id,
+                    len(snapshot.embeds),
+                )
             if self.settings.debug_music_messages:
                 logger.info(
                     "Unrecognized configured music-bot message: %s",
@@ -142,9 +222,11 @@ class ScrobblerBot(commands.Bot):
             observed_at = int(time.time())
             voice_channel = self._music_bot_voice_channel(message)
             if voice_channel is None:
-                logger.debug(
-                    "Ignored now-playing message from bot %s because it is not in voice",
+                logger.warning(
+                    "Track start from bot %s in guild %s, but the bot is not in a voice channel; "
+                    "no listeners will be tracked.",
                     message.author.id,
+                    message.guild.id,
                 )
                 return
 
@@ -158,9 +240,11 @@ class ScrobblerBot(commands.Bot):
                 return
             if duration is None:
                 logger.warning(
-                    "Could not determine duration for %s — %s; cannot enforce the 50%% rule",
+                    "Could not determine duration for %s — %s (parser duration=%s); "
+                    "cannot enforce the 50%% rule. If Last.fm is unreachable, set SOCKS_PROXY_URL.",
                     event.track.artist,
                     event.track.title,
+                    event.track.duration_seconds,
                 )
                 return
             track = replace(event.track, duration_seconds=duration)

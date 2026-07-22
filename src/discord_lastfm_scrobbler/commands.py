@@ -27,18 +27,21 @@ async def _confirm_account(
     try:
         username = await link_service.confirm(user_id)
     except NoPendingLastFmLinkError:
+        logger.debug("Last.fm confirm without a pending link for Discord user %s", user_id)
         return _ConfirmationMessage(
             "No active Last.fm setup was found. Run `/lastfm setup` to start again.",
             terminal=True,
         )
     except LastFmError as exc:
         if exc.code == 14:
+            logger.debug("Last.fm auth not yet approved for Discord user %s", user_id)
             return _ConfirmationMessage(
                 "Last.fm has not approved this request yet. Authorize using the link above, "
                 "then press **Check authorization** again.",
                 terminal=False,
             )
         if exc.code == 15:
+            logger.info("Last.fm auth token expired for Discord user %s", user_id)
             return _ConfirmationMessage(
                 "This Last.fm authorization link expired. Run `/lastfm setup` to create a new one.",
                 terminal=True,
@@ -184,6 +187,10 @@ class LastFmCommands(
         try:
             await interaction.user.send(embed=embed, view=view)
         except discord.Forbidden:
+            logger.warning(
+                "Could not send Last.fm setup DM to %s: Discord forbidden (DMs disabled).",
+                interaction.user.id,
+            )
             await self._link_service.cancel(interaction.user.id)
             await interaction.followup.send(
                 "I could not send you a DM. Enable direct messages from server members, "

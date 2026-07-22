@@ -8,7 +8,13 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from .models import LastFmAccount, PendingLink, QueuedScrobble, ThreadCleanupSchedule
+from .models import (
+    LastFmAccount,
+    PendingLink,
+    QueuedScrobble,
+    ScrobbleQueueStats,
+    ThreadCleanupSchedule,
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS lastfm_accounts (
@@ -424,6 +430,29 @@ class Database:
                 """,
                 (error[:1000], queue_id),
             )
+
+    async def scrobble_queue_stats(self) -> ScrobbleQueueStats:
+        return await asyncio.to_thread(self._scrobble_queue_stats_sync)
+
+    def _scrobble_queue_stats_sync(self) -> ScrobbleQueueStats:
+        counts: dict[str, int] = {
+            "pending": 0,
+            "processing": 0,
+            "retry": 0,
+            "completed": 0,
+            "dead": 0,
+        }
+        with self._lock:
+            rows = (
+                self._conn()
+                .execute("SELECT status, COUNT(*) AS n FROM scrobble_queue GROUP BY status")
+                .fetchall()
+            )
+        for row in rows:
+            key = str(row["status"])
+            if key in counts:
+                counts[key] = int(row["n"])
+        return ScrobbleQueueStats(**counts)
 
     async def upsert_thread_cleanup(
         self,

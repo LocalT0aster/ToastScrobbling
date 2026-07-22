@@ -11,6 +11,7 @@ import discord
 
 from .db import Database
 from .domain import ListenerProgress, Track
+from .models import PlaybackSummary
 
 logger = logging.getLogger(__name__)
 
@@ -47,9 +48,10 @@ class PlaybackManager:
         self._task: asyncio.Task[None] | None = None
         self._closed = False
 
-    def start(self) -> None:
+    def start(self) -> asyncio.Task[None] | None:
         if self._task is None:
             self._task = asyncio.create_task(self._run(), name="playback-threshold-worker")
+        return self._task
 
     async def close(self) -> None:
         self._closed = True
@@ -134,6 +136,11 @@ class PlaybackManager:
         async with self._lock:
             playback = self._playbacks.get(guild_id)
             if playback is None or playback.music_bot_id != music_bot_id or not playback.is_playing:
+                logger.debug(
+                    "Pause ignored: no active playback for guild %s / bot %s",
+                    guild_id,
+                    music_bot_id,
+                )
                 return
             await self._evaluate_locked(playback, now)
             for progress in playback.listeners.values():
@@ -146,9 +153,19 @@ class PlaybackManager:
         async with self._lock:
             playback = self._playbacks.get(guild.id)
             if playback is None or playback.music_bot_id != music_bot_id or playback.is_playing:
+                logger.debug(
+                    "Resume ignored: no paused playback for guild %s / bot %s",
+                    guild.id,
+                    music_bot_id,
+                )
                 return
             channel = guild.get_channel(playback.voice_channel_id)
             if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+                logger.debug(
+                    "Resume dropped playback in guild %s: voice channel %s is gone",
+                    guild.id,
+                    playback.voice_channel_id,
+                )
                 self._playbacks.pop(guild.id, None)
                 return
             playback.is_playing = True
@@ -164,6 +181,12 @@ class PlaybackManager:
         async with self._lock:
             playback = self._playbacks.get(guild_id)
             if playback is None or playback.music_bot_id != music_bot_id:
+                logger.debug(
+                    "Stop ignored: no tracked playback for guild %s / bot %s (%s)",
+                    guild_id,
+                    music_bot_id,
+                    reason,
+                )
                 return
             self._playbacks.pop(guild_id, None)
             await self._evaluate_locked(playback, now)
@@ -274,6 +297,15 @@ class PlaybackManager:
                     playback.track.title,
                 )
             playback.queued_user_ids.add(user_id)
+
+    async def active_state_summary(self) -> PlaybackSummary:
+        async with self._lock:
+            playbacks = self._playbacks.values()
+            return PlaybackSummary(
+                active_tracks=len(self._playbacks),
+                listeners=sum(len(playback.listeners) for playback in playbacks),
+                queued_user_ids=sum(len(playback.queued_user_ids) for playback in playbacks),
+            )
 
     @staticmethod
     def _is_listening(voice_state: discord.VoiceState | None, channel_id: int) -> bool:

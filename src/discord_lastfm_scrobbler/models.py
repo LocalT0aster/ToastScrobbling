@@ -38,3 +38,19 @@ class ThreadCleanupSchedule:
     marker_message_id: int
     enabled_by_user_id: int
     next_cleanup_at: int
+
+
+@dataclass(frozen=True, slots=True)
+class ScrobbleQueueStats:
+    pending: int
+    processing: int
+    retry: int
+    completed: int
+    dead: int
+
+
+@dataclass(frozen=True, slots=True)
+class PlaybackSummary:
+    active_tracks: int
+    listeners: int
+    queued_user_ids: int

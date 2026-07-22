@@ -276,6 +276,30 @@ The embed's duration is preferred. If it is absent, the bot asks Last.fm `track.
 
 Protect `.env`, the SQLite database, and `APP_ENCRYPTION_KEY`. Encryption at rest protects the database file by itself, but anyone with both the key and database can recover Last.fm session keys.
 
+## Observability
+
+The bot logs to stderr with `%(asctime)s %(levelname)s %(name)s: %(message)s`. Set `LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`, …) to control verbosity; an unknown value falls back to `INFO` with a warning.
+
+Decision points that used to fail silently now surface in the logs:
+
+- A parser miss on an **embedded** music-bot message is a `WARNING` (possible format drift); the full payload is dumped at `INFO` only when `DEBUG_MUSIC_MESSAGES=true`.
+- A track that starts while the music bot is not in a voice channel is a `WARNING` (no listeners will be tracked).
+- A missing track duration is a `WARNING` that reports the parser value and points at `SOCKS_PROXY_URL` when Last.fm may be unreachable.
+- Last.fm `track.getInfo` failures are `WARNING`s carrying the error and whether it is retryable.
+- Scrobble enqueue, success, retry, permanent failure, and drop (unlinked user) are each logged.
+
+Every `PIPELINE_SUMMARY_SECONDS` (default `300`, `0` disables) the bot logs a one-line health snapshot: active tracks, listeners, scrobbles queued this session, and the scrobble-queue status counts (`pending`, `processing`, `retry`, `completed`, `dead`).
+
+## Local testing through a SOCKS proxy
+
+If Discord or Last.fm is not directly reachable from your machine, route both outbound paths (Discord gateway/REST and the Last.fm API) through a SOCKS proxy:
+
+```dotenv
+SOCKS_PROXY_URL=socks5://127.0.0.1:1080
+```
+
+`socks4`, `socks5`, and `socks5h` (remote DNS) are supported; credentials may be passed as `socks5h://user:pass@host:port` and are redacted in logs. Leave `SOCKS_PROXY_URL` empty in production.
+
 ## Project layout
 
 ```text
@@ -288,6 +312,7 @@ src/discord_lastfm_scrobbler/
 ├── db.py           # SQLite accounts and durable outbox
 ├── domain.py       # track/control/listener models
 ├── lastfm.py       # signed Last.fm API client
+├── net.py          # SOCKS proxy connector factory
 ├── parsers.py      # Jockie/Minerea-style message parsing
 ├── playback.py        # per-user halfway tracking
 ├── thread_cleanup.py  # manual and scheduled thread wiping

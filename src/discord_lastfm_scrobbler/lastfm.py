@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from typing import Any, cast
 from urllib.parse import urlencode
 
 import aiohttp
 
 from .domain import Track
+
+logger = logging.getLogger(__name__)
 
 _LASTFM_API_URL = "https://ws.audioscrobbler.com/2.0/"
 _LASTFM_AUTH_URL = "https://www.last.fm/api/auth/"
@@ -25,15 +28,22 @@ class LastFmIgnoredError(LastFmError):
 
 
 class LastFmClient:
-    def __init__(self, api_key: str, api_secret: str) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        api_secret: str,
+        *,
+        connector: aiohttp.BaseConnector | None = None,
+    ) -> None:
         self._api_key = api_key
         self._api_secret = api_secret
+        self._connector = connector
         self._session: aiohttp.ClientSession | None = None
 
     async def start(self) -> None:
         if self._session is None:
             timeout = aiohttp.ClientTimeout(total=20)
-            self._session = aiohttp.ClientSession(timeout=timeout)
+            self._session = aiohttp.ClientSession(timeout=timeout, connector=self._connector)
 
     async def close(self) -> None:
         if self._session is not None:
@@ -75,7 +85,14 @@ class LastFmClient:
                 signed=False,
                 write=False,
             )
-        except LastFmError:
+        except LastFmError as exc:
+            logger.warning(
+                "Last.fm track.getInfo failed for %s — %s: %s (retryable=%s)",
+                track.artist,
+                track.title,
+                exc,
+                exc.retryable,
+            )
             return None
 
         track_data = payload.get("track")
