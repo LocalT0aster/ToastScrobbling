@@ -17,8 +17,9 @@ _PROGRESS_RE = re.compile(
     r"((?:\d{1,2}:)?\d{1,2}:\d{2})(?!\d)",
     re.IGNORECASE,
 )
-_NOW_PLAYING_RE = re.compile(r"\b(now|currently)\s+playing\b", re.IGNORECASE)
+_NOW_PLAYING_RE = re.compile(r"\b(now|currently|started)\s+playing\b", re.IGNORECASE)
 _BY_RE = re.compile(r"(?:^|\s)(?:by|artist\s*:)\s+(.+)$", re.IGNORECASE)
+_LINK_BY_RE = re.compile(r"\s+by\s+", re.IGNORECASE)
 _SEPARATOR_RE = re.compile(r"\s+(?:—|–|-|•|·|\|)\s+")  # noqa: RUF001
 
 _CONTROL_PATTERNS: tuple[tuple[ControlAction, re.Pattern[str]], ...] = (
@@ -163,8 +164,15 @@ class MusicMessageParser:
         description = embed.description or ""
         links = _MARKDOWN_LINK_RE.findall(description)
         if title is None and links:
-            title = self._clean_text(links[0][0])
+            link_text = self._clean_text(links[0][0])
             source_url = links[0][1]
+            # Jockie-style links embed both facts as "Title by Artist".
+            by_parts = _LINK_BY_RE.split(link_text, maxsplit=1)
+            if len(by_parts) == 2:
+                title = by_parts[0].strip() or link_text
+                artist = artist or by_parts[1].strip()
+            else:
+                title = link_text
 
         lines = self._candidate_lines(description)
         if title is None and embed.title and not self._is_generic(embed.title):
@@ -351,7 +359,11 @@ class MusicMessageParser:
     @staticmethod
     def _clean_text(value: str) -> str:
         value = _MARKDOWN_LINK_RE.sub(lambda match: match.group(1), value)
-        value = re.sub(r"[*_~`]", "", value)
+        # Unescape markdown escapes (e.g. \_ in "Defragmented\_Soul") before
+        # stripping emphasis; underscores are kept because they are common
+        # literal characters in artist and track names.
+        value = re.sub(r"\\(.)", r"\1", value)
+        value = re.sub(r"[*~`]", "", value)
         value = re.sub(r"<a?:[^:>]+:\d+>", "", value)
         value = re.sub(r"\s+", " ", value)
         return value.strip()

@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 import aiohttp
 
 from .domain import Track
+from .net import build_socks_connector
 
 logger = logging.getLogger(__name__)
 
@@ -33,17 +34,18 @@ class LastFmClient:
         api_key: str,
         api_secret: str,
         *,
-        connector: aiohttp.BaseConnector | None = None,
+        socks_proxy_url: str | None = None,
     ) -> None:
         self._api_key = api_key
         self._api_secret = api_secret
-        self._connector = connector
+        self._socks_proxy_url = socks_proxy_url
         self._session: aiohttp.ClientSession | None = None
 
     async def start(self) -> None:
         if self._session is None:
             timeout = aiohttp.ClientTimeout(total=20)
-            self._session = aiohttp.ClientSession(timeout=timeout, connector=self._connector)
+            connector = build_socks_connector(self._socks_proxy_url)
+            self._session = aiohttp.ClientSession(timeout=timeout, connector=connector)
 
     async def close(self) -> None:
         if self._session is not None:

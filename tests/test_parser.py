@@ -71,6 +71,29 @@ def test_parses_labeled_fields() -> None:
     assert event.track.duration_seconds == 331
 
 
+def test_parses_jockie_started_playing_link() -> None:
+    snapshot = MessageSnapshot(
+        message_id=20,
+        embeds=(
+            EmbedSnapshot(
+                description=(
+                    "<:spotify:837244414308122684> \u200b Started playing "
+                    "[**badness canwork** **by** **Defragmented\\_Soul**]"
+                    "(https://open.spotify.com/track/40qW6CAuRD5DBFJQJGuq53)"
+                ),
+            ),
+        ),
+    )
+
+    event = MusicMessageParser().parse(snapshot)
+
+    assert isinstance(event, TrackStarted)
+    assert event.track.artist == "Defragmented_Soul"
+    assert event.track.title == "badness canwork"
+    assert event.track.source_url == "https://open.spotify.com/track/40qW6CAuRD5DBFJQJGuq53"
+    assert event.track.duration_seconds is None
+
+
 def test_parses_skip_control_message() -> None:
     event = MusicMessageParser().parse(
         MessageSnapshot(message_id=13, content="Skipped the current track")

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 
 from .bot import ScrobblerBot
 from .config import Settings
+from .net import build_socks_connector
 
 
 def main() -> None:
@@ -23,8 +25,23 @@ def main() -> None:
         level=level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
     bot = ScrobblerBot(settings)
-    bot.run(settings.discord_token, log_handler=None)
+
+    async def runner() -> None:
+        # The SOCKS connector must be built inside the running loop, so it is
+        # assigned here (before login) rather than in ScrobblerBot.__init__.
+        async with bot:
+            if settings.socks_proxy_url:
+                connector = build_socks_connector(settings.socks_proxy_url)
+                if connector is not None:
+                    bot.http.connector = connector
+            await bot.start(settings.discord_token)
+
+    try:
+        asyncio.run(runner())
+    except KeyboardInterrupt:
+        return
 
 
 if __name__ == "__main__":

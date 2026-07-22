@@ -18,7 +18,7 @@ from .crypto import SessionCipher
 from .db import Database
 from .domain import ControlAction, PlaybackControl, TrackStarted
 from .lastfm import LastFmClient
-from .net import build_socks_connector, redact_url
+from .net import redact_url
 from .parsers import MessageSnapshot, MusicMessageParser
 from .playback import PlaybackManager
 from .thread_cleanup import ThreadCleanupService
@@ -58,14 +58,13 @@ class ScrobblerBot(commands.Bot):
             command_prefix=commands.when_mentioned,
             intents=intents,
             member_cache_flags=member_cache_flags,
-            connector=build_socks_connector(settings.socks_proxy_url),
         )
         self.settings = settings
         self.database = Database(settings.database_path)
         self.lastfm = LastFmClient(
             settings.lastfm_api_key,
             settings.lastfm_api_secret,
-            connector=build_socks_connector(settings.socks_proxy_url),
+            socks_proxy_url=settings.socks_proxy_url,
         )
         self.cipher = SessionCipher(settings.encryption_key)
         self.lastfm_link = LastFmLinkService(
@@ -111,18 +110,29 @@ class ScrobblerBot(commands.Bot):
 
         self._start_pipeline_summary()
 
-        if self.settings.sync_guild_id is not None:
-            guild = discord.Object(id=self.settings.sync_guild_id)
-            self.tree.copy_global_to(guild=guild)
-            synced = await self.tree.sync(guild=guild)
-            logger.info(
-                "Synced %s application commands to development guild %s",
-                len(synced),
-                guild.id,
+        try:
+            if self.settings.sync_guild_id is not None:
+                guild = discord.Object(id=self.settings.sync_guild_id)
+                self.tree.copy_global_to(guild=guild)
+                synced = await self.tree.sync(guild=guild)
+                logger.info(
+                    "Synced %s application commands to development guild %s",
+                    len(synced),
+                    guild.id,
+                )
+            else:
+                synced = await self.tree.sync()
+                logger.info("Synced %s global application commands", len(synced))
+        except discord.HTTPException as exc:
+            # A command-sync failure (e.g. missing applications.commands scope in
+            # the guild) must not take down the scrobbler. Slash commands may be
+            # unavailable, but tracking and scrobbling continue.
+            logger.warning(
+                "Application command sync failed (guild=%s): %s; "
+                "slash commands may be unavailable, scrobbling continues.",
+                self.settings.sync_guild_id,
+                exc,
             )
-        else:
-            synced = await self.tree.sync()
-            logger.info("Synced %s global application commands", len(synced))
 
     async def close(self) -> None:
         if self._summary_task is not None:
